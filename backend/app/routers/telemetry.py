@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from ..auth import require_responder
 from ..database import get_db, AsyncSessionLocal
-from ..models import SOSTicket
+from ..models import SOSTicket, User
 from ..schemas import SurgeRequest
 from ..services import compute_severity
 from .. import main as main_module
@@ -31,6 +32,7 @@ async def _generate_load(count: int):
 @router.get("")
 async def telemetry(db: AsyncSession = Depends(get_db)):
     from ..redis_client import redis_wrapper
+    from ..ws import manager as ws_manager
     # queue depth = pending SOS
     try:
         res = await db.execute(select(func.count()).select_from(SOSTicket).where(SOSTicket.status=="pending"))
@@ -51,6 +53,8 @@ async def telemetry(db: AsyncSession = Depends(get_db)):
         "queue_depth": queue_depth,
         "redis_healthy": redis_ok,
         "redis_mode": "fallback" if getattr(redis_wrapper, "use_fallback", True) else "redis",
+        "broadcast_mode": ws_manager.broadcast_mode,
+        "ws_clients": ws_manager.client_count,
         "postgres_healthy": db_ok,
         "database_healthy": db_ok,
         "uptime_s": round(time.time()-START_TIME,2),
@@ -58,7 +62,7 @@ async def telemetry(db: AsyncSession = Depends(get_db)):
     }
 
 @router.post("/simulate-surge")
-async def simulate_surge(payload: SurgeRequest, background_tasks: BackgroundTasks):
+async def simulate_surge(payload: SurgeRequest, background_tasks: BackgroundTasks, user: User | None = Depends(require_responder)):
     # Create measurable load in-process: schedule background generation but also create a chunk synchronously for small counts
     count = min(payload.virtual_users, 200)  # cap actual DB inserts for safety, report plan for larger
     background_tasks.add_task(_generate_load, count)

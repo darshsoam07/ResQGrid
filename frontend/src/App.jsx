@@ -5,6 +5,7 @@ import TelemetryPanel from './components/TelemetryPanel.jsx'
 import AlertBanner from './components/AlertBanner.jsx'
 import DisasterMap from './components/DisasterMap.jsx'
 import { listAlerts, listShelters, listSOS } from './lib/api'
+import { cacheShelters, getCachedShelters } from './lib/offlineQueue'
 
 const TABS = [
   ['sos', 'Citizen SOS'],
@@ -17,12 +18,32 @@ export default function App() {
   const [shelters, setShelters] = useState([])
   const [sos, setSos] = useState([])
   const [alerts, setAlerts] = useState([])
+  const [online, setOnline] = useState(navigator.onLine)
+
+  useEffect(() => {
+    const up = () => setOnline(true)
+    const dn = () => setOnline(false)
+    window.addEventListener('online', up)
+    window.addEventListener('offline', dn)
+    return () => {
+      window.removeEventListener('online', up)
+      window.removeEventListener('offline', dn)
+    }
+  }, [])
 
   useEffect(() => {
     ;(async () => {
       try {
-        setShelters(await listShelters())
-      } catch {}
+        const data = await listShelters()
+        setShelters(data)
+        cacheShelters(data).catch(() => {})
+      } catch {
+        // Offline: fall back to the IndexedDB shelter cache for the map.
+        try {
+          const cached = await getCachedShelters()
+          if (cached.length) setShelters(cached)
+        } catch {}
+      }
       try {
         setSos(await listSOS())
       } catch {}
@@ -41,9 +62,9 @@ export default function App() {
             <span className="flex items-center gap-2 text-[13px] text-night-secondary">
               <span
                 aria-hidden="true"
-                className="inline-block h-2 w-2 rounded-full bg-positive"
+                className={`inline-block h-2 w-2 rounded-full ${online ? 'bg-positive' : 'bg-negative'}`}
               />
-              Live
+              {online ? 'Online' : 'Offline'}
             </span>
             <span className="hidden font-mono text-xs tabular-nums text-night-muted sm:inline">
               20.5937 N · 78.9629 E

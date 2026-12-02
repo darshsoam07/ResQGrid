@@ -1,6 +1,7 @@
 import os
 os.environ["DATABASE_URL"]="sqlite+aiosqlite:///./test_resqgrid.db"
 os.environ["RATE_LIMIT_ENABLED"]="false"
+os.environ["AUTH_REQUIRED"]="false"
 import pytest, pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 from app.main import app
