@@ -30,14 +30,24 @@ export default function DisasterMap({ shelters = [], sosList = [], alerts = [] }
         .addTo(map)
         .bindPopup(`Shelter: ${s.name} (${s.occupancy}/${s.capacity})`),
     )
-    sosList.forEach((t) =>
-      L.circleMarker([t.latitude, t.longitude], {
-        color: SOS_PIN_COLOR,
-        radius: 8,
+    // Clustered incidents: duplicates are linked to a parent incident on
+    // the server and are not drawn as separate pins. The parent pin grows
+    // slightly and reports the cluster size in its popup.
+    sosList
+      .filter((t) => !t.parent_incident_id)
+      .forEach((t) => {
+        const reports = (t.duplicate_count || 0) + 1
+        L.circleMarker([t.latitude, t.longitude], {
+          color: SOS_PIN_COLOR,
+          radius: 8 + Math.min(t.duplicate_count || 0, 6),
+        })
+          .addTo(map)
+          .bindPopup(
+            `SOS ${t.category} — ${t.severity}` +
+              (reports > 1 ? ` · ${reports} reports in this cluster` : '') +
+              (t.assigned_unit ? ` · Unit ${t.assigned_unit}` : ''),
+          )
       })
-        .addTo(map)
-        .bindPopup(`SOS ${t.category} — ${t.severity}`),
-    )
     alerts.forEach((a) => {
       if (a.latitude)
         L.circle([a.latitude, a.longitude], {

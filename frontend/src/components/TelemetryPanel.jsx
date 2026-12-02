@@ -79,6 +79,12 @@ export default function TelemetryPanel() {
         <span>
           Status: <span className="font-mono text-[13px]">{data.status}</span>
         </span>
+        <span aria-hidden="true" className="text-ink-muted">
+          ·
+        </span>
+        <span>
+          Broadcast: <span className="font-mono text-[13px]">{data.broadcast_mode}</span>
+        </span>
       </p>
 
       <button

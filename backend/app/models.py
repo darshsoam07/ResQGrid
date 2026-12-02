@@ -1,6 +1,6 @@
 import uuid, enum
 from datetime import datetime, timezone
-from sqlalchemy import String, Float, Integer, DateTime, Enum, JSON, Text
+from sqlalchemy import String, Float, Integer, DateTime, Enum, JSON, Text, Boolean
 from sqlalchemy.orm import Mapped, mapped_column
 from .database import Base
 
@@ -18,12 +18,28 @@ class SOSStatus(str, enum.Enum):
     acknowledged = "acknowledged"
     dispatched = "dispatched"
     resolved = "resolved"
+    false_alarm = "false_alarm"
 
 class Severity(str, enum.Enum):
     low = "low"
     medium = "medium"
     high = "high"
     critical = "critical"
+
+class UserRole(str, enum.Enum):
+    CITIZEN = "CITIZEN"
+    RESPONDER = "RESPONDER"
+    ADMIN = "ADMIN"
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=True)
+    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), default="CITIZEN", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 class SOSTicket(Base):
     __tablename__ = "sos_tickets"
@@ -37,8 +53,19 @@ class SOSTicket(Base):
     contact: Mapped[str] = mapped_column(String(200), nullable=True)
     notes: Mapped[str] = mapped_column(Text, nullable=True)
     region: Mapped[str] = mapped_column(String(100), nullable=True, default="default")
+    # Production-base additions (migration 0002)
+    idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    parent_incident_id: Mapped[str] = mapped_column(String(36), nullable=True, index=True)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0)
+    assigned_unit: Mapped[str] = mapped_column(String(100), nullable=True)
+    required_needs: Mapped[list] = mapped_column(JSON, default=list)
+    citizen_id: Mapped[str] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    @property
+    def is_duplicate(self) -> bool:
+        return self.parent_incident_id is not None
 
 class Shelter(Base):
     __tablename__ = "shelters"
@@ -49,6 +76,7 @@ class Shelter(Base):
     capacity: Mapped[int] = mapped_column(Integer, default=100)
     occupancy: Mapped[int] = mapped_column(Integer, default=0)
     resources: Mapped[list] = mapped_column(JSON, default=list)
+    needs_supported: Mapped[list] = mapped_column(JSON, default=list)
     region: Mapped[str] = mapped_column(String(100), nullable=True, default="default")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -74,4 +102,10 @@ class AuditLog(Base):
     entity: Mapped[str] = mapped_column(String(100), nullable=False)
     entity_id: Mapped[str] = mapped_column(String(36), nullable=True)
     detail: Mapped[str] = mapped_column(Text, nullable=True)
+    # Production-base additions (migration 0002) — append-only trail fields
+    actor_id: Mapped[str] = mapped_column(String(36), nullable=True)
+    previous_status: Mapped[str] = mapped_column(String(20), nullable=True)
+    new_status: Mapped[str] = mapped_column(String(20), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=True)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

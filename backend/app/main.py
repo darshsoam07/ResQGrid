@@ -1,34 +1,47 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
-from contextlib import asynccontextmanager
-import time, asyncio, json
+import asyncio
+import json
+import os
 from collections import deque
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
+
+from .auth import _auth_required, decode_token
 from .config import get_settings
-from .database import init_db, engine
+from .database import engine, init_db
+from .errors import register_error_handlers
+from .middleware import RequestContextMiddleware
 from .redis_client import redis_wrapper
-from .routers import sos, shelters, alerts, telemetry
+from .routers import alerts, auth, shelters, sos, telemetry
+from .ws import manager as ws_manager
 
 latency_buffer = deque(maxlen=500)
 settings = get_settings()
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
     await redis_wrapper.connect()
+    await ws_manager.start()
     yield
+    await ws_manager.stop()
 
-app = FastAPI(title="ResQGrid", version="1.0.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
-@app.middleware("http")
-async def latency_middleware(request: Request, call_next):
-    start = time.time()
-    response = await call_next(request)
-    elapsed = time.time()-start
-    latency_buffer.append(elapsed)
-    return response
+app = FastAPI(title="ResQGrid", version="1.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
+)
+app.add_middleware(RequestContextMiddleware, latency_buffer=latency_buffer)
+register_error_handlers(app)
 
 try:
     from prometheus_fastapi_instrumentator import Instrumentator
@@ -38,49 +51,82 @@ except Exception as e:
     async def metrics_fallback():
         return {"detail": "metrics unavailable", "error": str(e)}
 
+app.include_router(auth.router)
 app.include_router(sos.router)
 app.include_router(shelters.router)
 app.include_router(alerts.router)
 app.include_router(telemetry.router)
 
+
 @app.get("/health")
 async def health():
-    return {"status":"ok","service":"resqgrid-backend"}
+    return {"status": "ok", "service": "resqgrid-backend"}
+
 
 @app.get("/ready")
 async def ready():
-    db_ok=False; redis_ok=False
+    db_ok = False
+    redis_ok = False
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        db_ok=True
+        db_ok = True
     except Exception:
-        db_ok=False
+        db_ok = False
     try:
         redis_ok = await redis_wrapper.ping()
     except Exception:
-        redis_ok=False
+        redis_ok = False
     # Degraded-aware: ready if DB ok (Redis fallback is acceptable)
     status_code = 200 if db_ok else 503
-    return JSONResponse(status_code=status_code, content={"status":"ready" if db_ok else "not_ready","database":db_ok,"redis":bool(redis_ok),"redis_mode":"fallback" if getattr(redis_wrapper,"use_fallback",True) else "redis"})
+    return JSONResponse(status_code=status_code, content={"status": "ready" if db_ok else "not_ready", "database": db_ok, "redis": bool(redis_ok), "redis_mode": "fallback" if getattr(redis_wrapper, "use_fallback", True) else "redis"})
+
 
 @app.get("/")
 async def root():
-    return {"service":"ResQGrid","docs":"/docs"}
+    return {"service": "ResQGrid", "docs": "/docs"}
 
-# WebSocket
-connections = set()
+
+def _ws_authorized(ws: WebSocket) -> bool:
+    """Public alert streaming stays open. When AUTH_REQUIRED is on, a
+    ``?token=`` query param must be a valid access token for the
+    responder event scope; plain public clients still connect but the
+    check is enforced for tokens that are supplied (invalid -> reject)."""
+    token = ws.query_params.get("token")
+    if token:
+        try:
+            decode_token(token, "access")
+            return True
+        except Exception:
+            return False
+    if _auth_required() and ws.query_params.get("scope") == "responder":
+        return False
+    return True
+
+
 @app.websocket("/ws/alerts")
 async def ws_alerts(ws: WebSocket):
-    await ws.accept()
-    connections.add(ws)
+    if not _ws_authorized(ws):
+        await ws.close(code=4401)
+        return
+    await ws_manager.connect(ws)
     try:
         while True:
-            await ws.receive_text()
+            raw = await ws.receive_text()
+            ws_manager.touch(ws)
+            if raw.strip() == "pong":
+                continue
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(data, dict) and data.get("type") == "pong":
+                continue
     except WebSocketDisconnect:
-        connections.discard(ws)
+        ws_manager.disconnect(ws)
     except Exception:
-        connections.discard(ws)
+        ws_manager.disconnect(ws)
+
 
 @app.get("/api/v1/alerts/stream")
 async def sse_stream():
