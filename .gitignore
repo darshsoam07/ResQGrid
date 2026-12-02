@@ -1,0 +1,12 @@
+node_modules/
+dist/
+__pycache__/
+.venv/
+*.db
+.env
+.pytest_cache/
+backend/.venv/
+backend/__pycache__/
+frontend/node_modules/
+frontend/dist/
+resqgrid.zip

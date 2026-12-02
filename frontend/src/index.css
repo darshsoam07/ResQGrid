@@ -1,0 +1,47 @@
+/*
+ * Design pass: unslop by Damir Sokolovsky (@heydamir), CC BY 4.0
+ * https://github.com/heydamir/unslop
+ *
+ * Direction: night-shift operations room, paper incident maps, field radio.
+ * Ink-tinted neutrals carry the chrome; the live map and the one signal-red
+ * SOS action carry the color. Coordinates and figures are set in IBM Plex
+ * Mono as a grid-reference readout.
+ */
+
+:root {
+  --ink-page: #f5f7fa;
+  --ink-card: #ffffff;
+  --ink-raised: #eceff4;
+  --ink-primary: #111827;
+  --ink-secondary: #4b5565;
+  --ink-muted: #6b7487;
+  --ink-hairline: rgba(17, 24, 39, 0.08);
+  --night: #0b0d14;
+  --night-raised: #11141c;
+  --night-text: #eef0f5;
+  --night-secondary: #a3a9b8;
+  --signal: #b91c1c;
+  --positive: #16a34a;
+  --negative: #dc2626;
+  --warning: #b45309;
+  --info: #1d4ed8;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-ink-page font-sans text-ink-primary antialiased;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+}
+
+.leaflet-container {
+  height: 100%;
+  width: 100%;
+  font-family: 'IBM Plex Sans', ui-sans-system, system-ui, sans-serif;
+}

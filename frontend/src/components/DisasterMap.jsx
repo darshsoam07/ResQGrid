@@ -1,0 +1,59 @@
+import React, { useEffect, useRef } from 'react'
+import L from 'leaflet'
+
+// The map is the one place rich, semantic color lives in ResQGrid:
+// shelter markers, SOS pins and hazard areas keep their hues here,
+// toned to sit inside the ink palette. The chrome around it stays neutral.
+const SOS_PIN_COLOR = '#dc2626'
+const HAZARD_AREA_COLOR = '#b45309'
+
+export default function DisasterMap({ shelters = [], sosList = [], alerts = [] }) {
+  const ref = useRef(null)
+  const mapRef = useRef(null)
+
+  useEffect(() => {
+    if (!ref.current) return
+    if (!mapRef.current) {
+      mapRef.current = L.map(ref.current).setView([20.5937, 78.9629], 5)
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© OpenStreetMap',
+      }).addTo(mapRef.current)
+      setTimeout(() => mapRef.current.invalidateSize(), 200)
+    }
+    const map = mapRef.current
+    // clear non-tile layers
+    map.eachLayer((l) => {
+      if (!(l instanceof L.TileLayer)) map.removeLayer(l)
+    })
+    shelters.forEach((s) =>
+      L.marker([s.latitude, s.longitude])
+        .addTo(map)
+        .bindPopup(`Shelter: ${s.name} (${s.occupancy}/${s.capacity})`),
+    )
+    sosList.forEach((t) =>
+      L.circleMarker([t.latitude, t.longitude], {
+        color: SOS_PIN_COLOR,
+        radius: 8,
+      })
+        .addTo(map)
+        .bindPopup(`SOS ${t.category} — ${t.severity}`),
+    )
+    alerts.forEach((a) => {
+      if (a.latitude)
+        L.circle([a.latitude, a.longitude], {
+          radius: (a.radius_km || 10) * 1000,
+          color: HAZARD_AREA_COLOR,
+        })
+          .addTo(map)
+          .bindPopup(a.title)
+    })
+  }, [shelters, sosList, alerts])
+
+  return (
+    <div
+      ref={ref}
+      style={{ height: 400 }}
+      className="overflow-hidden rounded-card border border-ink-hairline shadow-card"
+    />
+  )
+}
