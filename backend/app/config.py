@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_ttl_min: int = 30
     refresh_token_ttl_days: int = 7
+    # Optional absolute ceiling on a rotating session family (0 = pure sliding TTL
+    # extended by refresh_token_ttl_days on each rotation).
+    session_max_lifetime_days: int = 0
     # When true (fail-closed default), responder/admin endpoints require a valid
     # JWT (401 without one, 403 for the CITIZEN role). Set AUTH_REQUIRED=false
     # only for unauthenticated local development or legacy tests, and note that
@@ -57,6 +60,8 @@ class Settings(BaseSettings):
                 "CORS_ORIGINS cannot contain wildcard '*' when credentialed requests are enabled; "
                 "configure explicit comma-separated origins instead."
             )
+        if self.session_max_lifetime_days < 0:
+            raise ValueError("SESSION_MAX_LIFETIME_DAYS must be >= 0.")
         return self
 
     @property

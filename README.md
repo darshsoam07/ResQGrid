@@ -12,7 +12,7 @@ ResQGrid/
 ├── backend/
 │   ├── requirements.txt
 │   ├── alembic.ini
-│   ├── alembic/ (env.py, versions/0001_initial.py, versions/0002_production_base.py, versions/0003_wave0_idempotency_hash.py)
+│   ├── alembic/ (env.py, versions/0001_initial.py, versions/0002_production_base.py, versions/0003_wave0_idempotency_hash.py, versions/0004_wave1a_auth_sessions.py)
 │   ├── pytest.ini
 │   ├── app/
 │   │   ├── main.py, config.py, database.py, models.py, schemas.py
@@ -39,7 +39,13 @@ ResQGrid/
 
 ## Auth, Roles and RBAC
 
-JWT auth (Argon2 password hashing, PyJWT): short-lived access tokens (30 min default) plus refresh tokens (7 days). Endpoints: `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `GET /api/v1/auth/me`.
+JWT auth (Argon2 password hashing, PyJWT) backed by persistent server-side session families (`auth_sessions`) and single-use rotating refresh tokens (`refresh_tokens`, storing only SHA-256 hashes of CSPRNG `jti` values). Access tokens (`30 min` default) and refresh tokens (`7 days` sliding default) both carry `jti` and session-family `sid` claims. Endpoints: `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`.
+
+- **Session expiration policy:** Each refresh rotation issues a new refresh token with `now + REFRESH_TOKEN_TTL_DAYS` (`7` days sliding window) and extends `auth_sessions.expires_at` accordingly. Set `SESSION_MAX_LIFETIME_DAYS > 0` to enforce an explicit absolute session ceiling across rotations (`0` = sliding only).
+- **Rotation & reuse detection:** `POST /api/v1/auth/refresh` atomically consumes the presented refresh token (`consumed_at`) and issues a replacement pair. Presenting an already-consumed refresh token revokes the entire session family (`auth_sessions.revoked_at`), invalidating both its refresh tokens and outstanding access tokens while leaving unrelated sessions for the same user active.
+- **Lost refresh-response edge case:** If a network drop occurs after the server commits rotation `R1 → R2` and the client retries with `R1`, the server detects reuse of `R1`, revokes the session family (`401 token_reused`), and the frontend clears local tokens so the user signs in again.
+- **Cross-tab frontend refresh:** Uses `navigator.locks.request('resqgrid_token_refresh', ...)` so concurrent tabs re-read `localStorage` inside the lock and reuse rotated tokens instead of replaying consumed ones, paired with `BroadcastChannel('resqgrid_auth')` for non-sensitive `logout`/`session_revoked`/`refresh_completed` notifications. Browsers without Web Locks fail closed (`clearTokens()` + re-login) rather than issuing uncoordinated refreshes.
+- **Wave 0 → Wave 1A upgrade note:** Legacy Wave 0 JWTs without `sid`/`jti` claims are rejected (`401`); existing user accounts remain preserved in `users` and require a one-time sign-in after deploying migration `0004_wave1a_auth_sessions`.
 
 | Role | Can do |
 |---|---|
@@ -142,7 +148,8 @@ npm run build         # production build to dist/ (includes sw.js and manifest.w
 | GET | `/metrics` | Prometheus-format metrics |
 | POST | `/api/v1/auth/register` (201) | Register (citizen by default), returns token pair |
 | POST | `/api/v1/auth/login` | Login, returns token pair + user |
-| POST | `/api/v1/auth/refresh` | Exchange a refresh token for a new pair |
+| POST | `/api/v1/auth/refresh` | Rotate refresh token and issue a new token pair |
+| POST | `/api/v1/auth/logout` | Revoke the current session family (accepts Bearer access or refresh token) |
 | GET | `/api/v1/auth/me` | Current user (Bearer required) |
 | POST | `/api/v1/sos` (201) | Create SOS (public; optional `Idempotency-Key` header; rate-limited per user/IP when enabled) |
 | GET | `/api/v1/sos?severity=&status=&region=&limit=&offset=` | List/filter SOS (paginated) |

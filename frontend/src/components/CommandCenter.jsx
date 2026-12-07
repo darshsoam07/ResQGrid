@@ -153,6 +153,9 @@ export default function CommandCenter() {
         .then(setUser)
         .catch(() => {})
     }
+    const onCleared = () => setUser(null)
+    window.addEventListener('resqgrid-auth-cleared', onCleared)
+    return () => window.removeEventListener('resqgrid-auth-cleared', onCleared)
   }, [])
 
   const signIn = async (e) => {

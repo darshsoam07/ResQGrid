@@ -4,7 +4,11 @@ from sqlalchemy.orm import DeclarativeBase
 from .config import get_settings
 
 settings = get_settings()
-engine = create_async_engine(settings.normalized_db_url, echo=False, future=True)
+_db_url = settings.normalized_db_url
+_engine_kwargs = {"echo": False, "future": True}
+if _db_url.startswith("sqlite"):
+    _engine_kwargs["connect_args"] = {"timeout": 30}
+engine = create_async_engine(_db_url, **_engine_kwargs)
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 class Base(DeclarativeBase):

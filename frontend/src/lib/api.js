@@ -1,12 +1,69 @@
-const BASE = import.meta.env.VITE_API_BASE || ''
+const BASE = (import.meta.env && import.meta.env.VITE_API_BASE) || ''
 
 const ACCESS_KEY = 'resqgrid_access_token'
 const REFRESH_KEY = 'resqgrid_refresh_token'
 const USER_KEY = 'resqgrid_user'
+const REFRESH_LOCK_NAME = 'resqgrid_token_refresh'
+const AUTH_CHANNEL_NAME = 'resqgrid_auth'
+
+let refreshPromise = null
+let authChannel = null
+
+function notifyAuthCleared() {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent('resqgrid-auth-cleared'))
+    } catch {}
+  }
+}
+
+function getAuthChannel() {
+  if (authChannel) return authChannel
+  if (typeof BroadcastChannel === 'undefined') return null
+  try {
+    authChannel = new BroadcastChannel(AUTH_CHANNEL_NAME)
+    authChannel.onmessage = (event) => {
+      const type = event && event.data ? event.data.type : null
+      if (type === 'logout' || type === 'session_revoked') {
+        clearTokens()
+        notifyAuthCleared()
+      }
+    }
+  } catch {
+    authChannel = null
+  }
+  return authChannel
+}
+
+function broadcastAuthEvent(type) {
+  const ch = getAuthChannel()
+  if (!ch) return
+  try {
+    // Only non-sensitive event names are broadcast; never raw JWTs or refresh tokens.
+    ch.postMessage({ type })
+  } catch {}
+}
+
+export function closeAuthChannel() {
+  if (authChannel) {
+    try {
+      authChannel.close()
+    } catch {}
+    authChannel = null
+  }
+}
 
 export function getAccessToken() {
   try {
     return localStorage.getItem(ACCESS_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function getRefreshToken() {
+  try {
+    return localStorage.getItem(REFRESH_KEY)
   } catch {
     return null
   }
@@ -54,32 +111,86 @@ async function rawFetch(path, opts = {}) {
   return fetch(`${BASE}${path}`, { ...opts, headers })
 }
 
-async function tryRefresh() {
-  let refreshToken = null
-  try {
-    refreshToken = localStorage.getItem(REFRESH_KEY)
-  } catch {}
-  if (!refreshToken) return false
-  try {
-    const res = await fetch(`${BASE}/api/v1/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    })
-    if (!res.ok) return false
-    storeTokens(await res.json())
-    return true
-  } catch {
+async function executeRefreshUnderWebLock(initialRefresh) {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : null
+  if (!locks || typeof locks.request !== 'function') {
+    // Fail-closed fallback when Web Locks API is unavailable: never fire an
+    // uncoordinated refresh that could trigger cross-tab reuse revocation.
+    clearTokens()
+    broadcastAuthEvent('session_revoked')
+    notifyAuthCleared()
     return false
   }
+
+  return locks.request(REFRESH_LOCK_NAME, async () => {
+    const latestRefresh = getRefreshToken()
+    const latestAccess = getAccessToken()
+    if (!latestRefresh) {
+      clearTokens()
+      notifyAuthCleared()
+      return false
+    }
+    if (latestRefresh !== initialRefresh && latestAccess) {
+      // Another tab completed rotation while we waited for the lock.
+      return true
+    }
+
+    try {
+      const res = await fetch(`${BASE}/api/v1/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: latestRefresh }),
+      })
+      if (!res.ok) {
+        clearTokens()
+        broadcastAuthEvent('session_revoked')
+        notifyAuthCleared()
+        return false
+      }
+      storeTokens(await res.json())
+      broadcastAuthEvent('refresh_completed')
+      return true
+    } catch {
+      clearTokens()
+      broadcastAuthEvent('session_revoked')
+      notifyAuthCleared()
+      return false
+    }
+  })
+}
+
+async function tryRefresh() {
+  getAuthChannel()
+  if (refreshPromise) return refreshPromise
+
+  refreshPromise = (async () => {
+    const initialRefresh = getRefreshToken()
+    if (!initialRefresh) {
+      clearTokens()
+      notifyAuthCleared()
+      return false
+    }
+    return executeRefreshUnderWebLock(initialRefresh)
+  })().finally(() => {
+    refreshPromise = null
+  })
+
+  return refreshPromise
 }
 
 export async function apiFetch(path, opts = {}) {
+  getAuthChannel()
   let res = await rawFetch(path, opts)
-  if (res.status === 401 && !opts.skipAuth && !path.startsWith('/api/v1/auth/')) {
-    // Transparent refresh: one retry with the new access token.
+  if (
+    res.status === 401 &&
+    !opts.skipAuth &&
+    !opts._retried &&
+    path !== '/api/v1/auth/refresh' &&
+    path !== '/api/v1/auth/logout'
+  ) {
+    // Single-flight transparent refresh: retry the original request at most once.
     if (await tryRefresh()) {
-      res = await rawFetch(path, opts)
+      res = await rawFetch(path, { ...opts, _retried: true })
     }
   }
   if (!res.ok) {
@@ -149,6 +260,7 @@ export const updateOccupancy = (id, delta) =>
 // --- Auth ---
 
 export const login = async (email, password) => {
+  getAuthChannel()
   const data = await apiFetch('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
@@ -159,6 +271,7 @@ export const login = async (email, password) => {
 }
 
 export const register = async (payload) => {
+  getAuthChannel()
   const data = await apiFetch('/api/v1/auth/register', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -170,4 +283,22 @@ export const register = async (payload) => {
 
 export const fetchMe = () => apiFetch('/api/v1/auth/me')
 
-export const logout = () => clearTokens()
+export const logout = async () => {
+  const accessToken = getAccessToken()
+  const refreshToken = getRefreshToken()
+  clearTokens()
+  broadcastAuthEvent('logout')
+  notifyAuthCleared()
+  if (!accessToken && !refreshToken) return
+  try {
+    const headers = { 'Content-Type': 'application/json' }
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+    await fetch(`${BASE}/api/v1/auth/logout`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+    })
+  } catch {
+    // Local credentials are already cleared; ignore network/expired errors.
+  }
+}
