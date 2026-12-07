@@ -9,9 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 
-from .auth import _auth_required, decode_token
+from .auth import _auth_required, _user_from_claims, decode_token
 from .config import get_settings
-from .database import engine, init_db
+from .database import AsyncSessionLocal, engine, init_db
 from .errors import register_error_handlers
 from .middleware import RequestContextMiddleware
 from .redis_client import redis_wrapper
@@ -88,15 +88,17 @@ async def root():
     return {"service": "ResQGrid", "docs": "/docs"}
 
 
-def _ws_authorized(ws: WebSocket) -> bool:
+async def _ws_authorized(ws: WebSocket) -> bool:
     """Public alert streaming stays open. When AUTH_REQUIRED is on, a
-    ``?token=`` query param must be a valid access token for the
-    responder event scope; plain public clients still connect but the
-    check is enforced for tokens that are supplied (invalid -> reject)."""
+    ``?token=`` query param must be a valid access token for an active
+    session in the responder event scope; plain public clients still connect
+    but supplied tokens are always verified against session revocation."""
     token = ws.query_params.get("token")
     if token:
         try:
-            decode_token(token, "access")
+            claims = decode_token(token, "access")
+            async with AsyncSessionLocal() as db:
+                await _user_from_claims(db, claims)
             return True
         except Exception:
             return False
@@ -107,7 +109,7 @@ def _ws_authorized(ws: WebSocket) -> bool:
 
 @app.websocket("/ws/alerts")
 async def ws_alerts(ws: WebSocket):
-    if not _ws_authorized(ws):
+    if not await _ws_authorized(ws):
         await ws.close(code=4401)
         return
     await ws_manager.connect(ws)
