@@ -1,3 +1,5 @@
+import json
+
 from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,13 +22,16 @@ from ..auth import (
 from ..database import AsyncSessionLocal, get_db
 from ..errors import ApiError
 from ..models import AuditLog, AuthSession, RefreshToken, User, UserRole, utcnow
+from ..rate_limit import check_auth_rate_limit
 from ..schemas import LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest, TokenOut, UserOut
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+_DUMMY_PASSWORD_HASH = hash_password("resqgrid-dummy-password-verification-only")
 
 
 @router.post("/register", response_model=TokenOut, status_code=201)
 async def register(payload: RegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    await check_auth_rate_limit(request, scope="register")
     email = payload.email.strip().lower()
     res = await db.execute(select(User).where(User.email == email))
     if res.scalar_one_or_none():
@@ -58,12 +63,52 @@ async def register(payload: RegisterRequest, request: Request, db: AsyncSession 
 
 
 @router.post("/login", response_model=TokenOut)
-async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
+    await check_auth_rate_limit(request, scope="login", account_identifier=email)
+    req_id = getattr(request.state, "request_id", None)
     res = await db.execute(select(User).where(User.email == email))
     user = res.scalar_one_or_none()
-    if not user or not user.is_active or not verify_password(payload.password, user.hashed_password):
+    if not user:
+        verify_password(payload.password, _DUMMY_PASSWORD_HASH)
+        db.add(
+            AuditLog(
+                actor="anonymous",
+                action="login_failed",
+                entity="auth",
+                entity_id=None,
+                detail=json.dumps({"reason": "invalid_credentials"}),
+                actor_id=None,
+                request_id=req_id,
+            )
+        )
+        await db.commit()
         raise ApiError(401, "invalid_credentials", "Email or password is incorrect")
+    if not user.is_active or not verify_password(payload.password, user.hashed_password):
+        db.add(
+            AuditLog(
+                actor=user.email,
+                action="login_failed",
+                entity="auth",
+                entity_id=user.id,
+                detail=json.dumps({"reason": "inactive_user" if not user.is_active else "invalid_credentials"}),
+                actor_id=user.id,
+                request_id=req_id,
+            )
+        )
+        await db.commit()
+        raise ApiError(401, "invalid_credentials", "Email or password is incorrect")
+    db.add(
+        AuditLog(
+            actor=user.email,
+            action="login_succeeded",
+            entity="auth",
+            entity_id=user.id,
+            detail=json.dumps({"role": user.role}),
+            actor_id=user.id,
+            request_id=req_id,
+        )
+    )
     try:
         pair = await issue_session_tokens(db, user)
         await db.commit()
@@ -95,10 +140,12 @@ async def _persist_reuse_revocation(session_id: str) -> None:
 
 
 @router.post("/refresh", response_model=TokenOut)
-async def refresh(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
+async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    await check_auth_rate_limit(request, scope="refresh")
     claims = decode_token(payload.refresh_token, "refresh")
     user_id = claims["sub"]
     session_id = claims["sid"]
+    await check_auth_rate_limit(request, scope="refresh", session_id=session_id)
     jti_hash = hash_jti(claims["jti"])
     now = utcnow()
 
@@ -155,6 +202,17 @@ async def refresh(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
         if token_row.consumed_at is not None:
             # Strict reuse detection: revoke the entire session family and commit it.
             await revoke_session_family(db, session_id, "refresh_token_reuse", now=now)
+            db.add(
+                AuditLog(
+                    actor=str(claims.get("sub") or "system"),
+                    action="refresh_token_reuse_revoked",
+                    entity="auth_session",
+                    entity_id=session_id,
+                    detail=json.dumps({"reason": "refresh_token_reuse"}),
+                    actor_id=claims.get("sub"),
+                    request_id=getattr(request.state, "request_id", None),
+                )
+            )
             await _finish_commit()
             raise ApiError(401, "token_reused", "Refresh token reuse detected; session revoked")
 
@@ -221,12 +279,14 @@ async def logout(
     db: AsyncSession = Depends(get_db),
 ):
     session_id = None
+    actor_id = None
     token = _bearer_token(request)
     if token:
         try:
             claims = decode_token(token, "access")
             await _user_from_claims(db, claims)
             session_id = claims["sid"]
+            actor_id = claims.get("sub")
         except ApiError:
             if not (payload and payload.refresh_token):
                 raise
@@ -240,11 +300,23 @@ async def logout(
         if not row or row.user_id != r_claims["sub"] or row.session_id != r_claims["sid"]:
             raise ApiError(401, "invalid_token", "Refresh token is not recognized")
         session_id = r_claims["sid"]
+        actor_id = r_claims.get("sub")
 
     if session_id is None:
         raise ApiError(401, "unauthorized", "Authentication required")
 
     await revoke_session_family(db, session_id, "logout")
+    db.add(
+        AuditLog(
+            actor=str(actor_id or "system"),
+            action="session_logout",
+            entity="auth_session",
+            entity_id=session_id,
+            detail=json.dumps({"reason": "logout"}),
+            actor_id=actor_id,
+            request_id=getattr(request.state, "request_id", None),
+        )
+    )
     await db.commit()
     return {"status": "logged_out"}
 

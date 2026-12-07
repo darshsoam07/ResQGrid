@@ -257,6 +257,13 @@ export const updateOccupancy = (id, delta) =>
     body: JSON.stringify({ delta }),
   })
 
+export const listAudit = (params = {}) => {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString()
+  return apiFetch(`/api/v1/audit${qs ? `?${qs}` : ''}`)
+}
+
+export const currentAccessToken = () => getAccessToken()
+
 // --- Auth ---
 
 export const login = async (email, password) => {

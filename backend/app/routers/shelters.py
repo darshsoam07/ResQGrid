@@ -1,11 +1,14 @@
+import json
+
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select, update
+from sqlalchemy import cast, or_, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import require_responder
 from ..database import get_db
 from ..errors import ApiError
-from ..models import Shelter, User
+from ..models import AuditLog, Shelter, User
 from ..schemas import OccupancyUpdate, ShelterCreate, ShelterOut
 from ..services import shelters_with_distance
 
@@ -13,12 +16,32 @@ router = APIRouter(prefix="/api/v1/shelters", tags=["shelters"])
 
 
 @router.post("", response_model=ShelterOut, status_code=201)
-async def create_shelter(payload: ShelterCreate, db: AsyncSession = Depends(get_db), user: User | None = Depends(require_responder)):
+async def create_shelter(
+    payload: ShelterCreate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User | None = Depends(require_responder),
+):
     data = payload.model_dump()
     if not data.get("needs_supported") and data.get("resources"):
         data["needs_supported"] = [r for r in data["resources"] if r in ("medical", "food", "power")]
     s = Shelter(**data)
-    db.add(s); await db.commit(); await db.refresh(s); return s
+    db.add(s)
+    await db.flush()
+    db.add(
+        AuditLog(
+            actor=user.email if user else "system",
+            action="shelter_created",
+            entity="shelter",
+            entity_id=s.id,
+            detail=json.dumps({"name": s.name, "region": s.region, "capacity": s.capacity}),
+            actor_id=user.id if user else None,
+            request_id=getattr(request.state, "request_id", None),
+        )
+    )
+    await db.commit()
+    await db.refresh(s)
+    return s
 
 
 @router.get("", response_model=list[ShelterOut])
@@ -31,12 +54,24 @@ async def list_shelters(
     if region: q = q.where(Shelter.region == region)
     if has_capacity is True: q = q.where(Shelter.occupancy < Shelter.capacity)
     if has_capacity is False: q = q.where(Shelter.occupancy >= Shelter.capacity)
-    q = q.order_by(Shelter.created_at.asc()).limit(limit).offset(offset)
-    res = await db.execute(q)
-    shelters = list(res.scalars().all())
     if need:
-        shelters = [s for s in shelters if need in (s.needs_supported or []) or need in (s.resources or [])]
-    return shelters
+        if db.get_bind().dialect.name == "postgresql":
+            q = q.where(
+                or_(
+                    cast(Shelter.needs_supported, JSONB).contains([need]),
+                    cast(Shelter.resources, JSONB).contains([need]),
+                )
+            )
+        else:
+            q = q.where(
+                or_(
+                    text("EXISTS (SELECT 1 FROM json_each(shelters.needs_supported) WHERE json_each.value = :need)").bindparams(need=need),
+                    text("EXISTS (SELECT 1 FROM json_each(shelters.resources) WHERE json_each.value = :need)").bindparams(need=need),
+                )
+            )
+    q = q.order_by(Shelter.created_at.asc(), Shelter.id.asc()).limit(limit).offset(offset)
+    res = await db.execute(q)
+    return list(res.scalars().all())
 
 
 @router.get("/nearest", response_model=list[ShelterOut])
@@ -78,9 +113,25 @@ async def update_occupancy(
         if not s: raise ApiError(404, "not_found", "Shelter not found")
         raise ApiError(409, "capacity_conflict", "Occupancy update would exceed shelter capacity or go below zero",
                        {"capacity": s.capacity, "occupancy": s.occupancy, "delta": payload.delta})
-    await db.commit()
     res = await db.execute(select(Shelter).where(Shelter.id == shelter_id))
-    return res.scalar_one()
+    updated = res.scalar_one()
+    db.add(
+        AuditLog(
+            actor=user.email if user else "system",
+            action="shelter_occupancy_updated",
+            entity="shelter",
+            entity_id=shelter_id,
+            detail=json.dumps({
+                "occupancy": updated.occupancy,
+                "capacity": updated.capacity,
+                "delta": payload.delta,
+            }),
+            actor_id=user.id if user else None,
+            request_id=getattr(request.state, "request_id", None),
+        )
+    )
+    await db.commit()
+    return updated
 
 
 @router.delete("/{shelter_id}", status_code=204)

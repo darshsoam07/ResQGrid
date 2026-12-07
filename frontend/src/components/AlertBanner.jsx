@@ -16,7 +16,18 @@ export default function AlertBanner() {
     const iv = setInterval(load, 10000)
     try {
       es = new EventSource('/api/v1/alerts/stream')
-      es.onmessage = () => load()
+      const onAlert = (ev) => {
+        try {
+          const incoming = JSON.parse(ev.data)
+          if (incoming && incoming.id) {
+            setAlerts((prev) => [incoming, ...prev.filter((item) => item.id !== incoming.id)])
+            return
+          }
+        } catch {}
+        load()
+      }
+      es.addEventListener('alert', onAlert)
+      es.onmessage = onAlert
     } catch {}
     return () => {
       clearInterval(iv)

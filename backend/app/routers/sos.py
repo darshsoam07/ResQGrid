@@ -18,7 +18,9 @@ from ..schemas import (
     SOSPublicOut,
     SOSResponderOut,
     SOSStatusUpdate,
+    SeverityLiteral,
     ShelterRecommendation,
+    StatusLiteral,
 )
 from ..services import (
     compute_severity,
@@ -185,20 +187,24 @@ async def create_sos(
 @router.get("")
 async def list_sos(
     request: Request,
-    severity: str = None,
-    status: str = None,
-    region: str = None,
-    min_lat: float = None,
-    max_lat: float = None,
-    min_lon: float = None,
-    max_lon: float = None,
+    severity: SeverityLiteral | None = None,
+    status: StatusLiteral | None = None,
+    region: str | None = None,
+    min_lat: float | None = Query(default=None, ge=-90, le=90),
+    max_lat: float | None = Query(default=None, ge=-90, le=90),
+    min_lon: float | None = Query(default=None, ge=-180, le=180),
+    max_lon: float | None = Query(default=None, ge=-180, le=180),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     x_command_key: str | None = Header(default=None),
 ):
+    if min_lat is not None and max_lat is not None and min_lat > max_lat:
+        raise ApiError(422, "validation_error", "min_lat must be <= max_lat")
+    if min_lon is not None and max_lon is not None and min_lon > max_lon:
+        raise ApiError(422, "validation_error", "min_lon must be <= max_lon")
     is_responder = await _is_responder_request(request, db, x_command_key)
-    q = select(SOSTicket).order_by(SOSTicket.created_at.desc())
+    q = select(SOSTicket).order_by(SOSTicket.created_at.desc(), SOSTicket.id.desc())
     if severity:
         q = q.where(SOSTicket.severity == severity)
     if status:

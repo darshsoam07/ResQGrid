@@ -4,6 +4,7 @@ from datetime import datetime
 
 Category = Literal["Flood", "Medical", "Trapped", "Fire"]
 StatusLiteral = Literal["pending", "acknowledged", "dispatched", "resolved", "false_alarm"]
+SeverityLiteral = Literal["low", "medium", "high", "critical"]
 NeedLiteral = Literal["medical", "food", "power"]
 RoleLiteral = Literal["CITIZEN", "RESPONDER", "ADMIN"]
 
@@ -145,3 +146,19 @@ class TokenOut(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     user: UserOut
+
+
+class AuditLogOut(BaseModel):
+    id: str
+    actor: str
+    action: str
+    entity: str
+    entity_id: Optional[str] = None
+    detail: Optional[str] = None
+    actor_id: Optional[str] = None
+    previous_status: Optional[str] = None
+    new_status: Optional[str] = None
+    reason: Optional[str] = None
+    request_id: Optional[str] = None
+    created_at: Optional[datetime] = None
+    model_config = {"from_attributes": True}

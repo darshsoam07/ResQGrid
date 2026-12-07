@@ -4,18 +4,22 @@ import os
 from collections import deque
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from datetime import timezone
+
+from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import text
+from sqlalchemy import select, text
 
-from .auth import _auth_required, _user_from_claims, decode_token
+from .auth import RESPONDER_ROLES, _auth_required, _user_from_claims, decode_token
 from .config import get_settings
 from .database import AsyncSessionLocal, engine, init_db
 from .errors import register_error_handlers
 from .middleware import RequestContextMiddleware
+from .models import AlertBroadcast
 from .redis_client import redis_wrapper
-from .routers import alerts, auth, shelters, sos, telemetry
+from .routers import alerts, auth, audit, shelters, sos, telemetry
+from .schemas import AlertOut
 from .ws import manager as ws_manager
 
 latency_buffer = deque(maxlen=500)
@@ -56,6 +60,7 @@ app.include_router(auth.router)
 app.include_router(sos.router)
 app.include_router(shelters.router)
 app.include_router(alerts.router)
+app.include_router(audit.router)
 app.include_router(telemetry.router)
 
 
@@ -88,29 +93,35 @@ async def root():
     return {"service": "ResQGrid", "docs": "/docs"}
 
 
-async def _ws_authorized(ws: WebSocket) -> bool:
-    """Public alert streaming stays open. When AUTH_REQUIRED is on, a
-    ``?token=`` query param must be a valid access token for an active
-    session in the responder event scope; plain public clients still connect
-    but supplied tokens are always verified against session revocation."""
+async def _ws_authorize_code(ws: WebSocket) -> int | None:
+    """Return None when authorized, else WebSocket close code (4401 or 4403)."""
+    scope = ws.query_params.get("scope")
     token = ws.query_params.get("token")
     if token:
         try:
             claims = decode_token(token, "access")
             async with AsyncSessionLocal() as db:
-                await _user_from_claims(db, claims)
-            return True
+                user = await _user_from_claims(db, claims)
+            if scope == "responder" and user.role not in RESPONDER_ROLES:
+                return 4403
+            return None
         except Exception:
-            return False
-    if _auth_required() and ws.query_params.get("scope") == "responder":
-        return False
-    return True
+            return 4401
+    if _auth_required() and scope == "responder":
+        return 4401
+    return None
+
+
+async def _ws_authorized(ws: WebSocket) -> bool:
+    """Boolean wrapper around _ws_authorize_code for compatibility."""
+    return (await _ws_authorize_code(ws)) is None
 
 
 @app.websocket("/ws/alerts")
 async def ws_alerts(ws: WebSocket):
-    if not await _ws_authorized(ws):
-        await ws.close(code=4401)
+    close_code = await _ws_authorize_code(ws)
+    if close_code is not None:
+        await ws.close(code=close_code)
         return
     await ws_manager.connect(ws)
     try:
@@ -132,10 +143,61 @@ async def ws_alerts(ws: WebSocket):
 
 
 @app.get("/api/v1/alerts/stream")
-async def sse_stream():
+async def sse_stream(
+    request: Request,
+    since: str | None = None,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+):
+    cursor = last_event_id or since
+    queue = ws_manager.subscribe_sse()
+
     async def gen():
-        yield "data: {\"type\":\"connected\"}\n\n"
-        for i in range(3):
-            await asyncio.sleep(0.1)
-            yield "data: {\"type\":\"heartbeat\"}\n\n"
-    return StreamingResponse(gen(), media_type="text/event-stream")
+        seen_ids: set[str] = set()
+        try:
+            yield 'event: connected\ndata: {"type":"connected"}\n\n'
+            if cursor:
+                try:
+                    async with AsyncSessionLocal() as db:
+                        cutoff = await alerts._resolve_since_cutoff(db, cursor)
+                        if db.get_bind().dialect.name == "sqlite":
+                            cutoff = cutoff.astimezone(timezone.utc).replace(tzinfo=None)
+                        res = await db.execute(
+                            select(AlertBroadcast)
+                            .where(AlertBroadcast.created_at > cutoff)
+                            .order_by(AlertBroadcast.created_at.asc(), AlertBroadcast.id.asc())
+                        )
+                        for a in res.scalars().all():
+                            seen_ids.add(a.id)
+                            payload = {
+                                "type": "alert",
+                                **AlertOut.model_validate(a).model_dump(mode="json"),
+                            }
+                            yield f"id: {a.id}\nevent: alert\ndata: {json.dumps(payload)}\n\n"
+                except Exception:
+                    pass
+
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield 'event: heartbeat\ndata: {"type":"heartbeat"}\n\n'
+                    continue
+                if not isinstance(event, dict) or event.get("type") != "alert":
+                    continue
+                event_id = event.get("id")
+                if event_id and event_id in seen_ids:
+                    continue
+                if event_id:
+                    seen_ids.add(event_id)
+                prefix = f"id: {event_id}\n" if event_id else ""
+                yield f"{prefix}event: alert\ndata: {json.dumps(event)}\n\n"
+        except asyncio.CancelledError:
+            raise
+        finally:
+            ws_manager.unsubscribe_sse(queue)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

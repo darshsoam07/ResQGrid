@@ -3,10 +3,12 @@ import { LogIn, LogOut } from 'lucide-react'
 import {
   assignUnit,
   broadcastAlert,
+  currentAccessToken,
   fetchMe,
   getRecommendations,
   getStoredUser,
   listAlerts,
+  listAudit,
   listSOS,
   login,
   logout,
@@ -57,7 +59,25 @@ export default function CommandCenter() {
     longitude: 78.96,
     region: 'central',
   })
+  const [auditLogs, setAuditLogs] = useState([])
+  const [auditEntity, setAuditEntity] = useState('')
   const lastAlertIdRef = useRef(null)
+
+  const loadAudit = useCallback(async () => {
+    if (!user || (user.role !== 'RESPONDER' && user.role !== 'ADMIN')) {
+      setAuditLogs([])
+      return
+    }
+    try {
+      const params = { limit: 15 }
+      if (auditEntity) params.entity = auditEntity
+      setAuditLogs(await listAudit(params))
+    } catch {}
+  }, [user, auditEntity])
+
+  useEffect(() => {
+    loadAudit()
+  }, [loadAudit])
 
   const load = useCallback(async () => {
     try {
@@ -79,7 +99,7 @@ export default function CommandCenter() {
     load()
     const iv = setInterval(load, 5000)
     return () => clearInterval(iv)
-  }, [load])
+  }, [load, loadAudit, user?.id])
 
   // Resilient WebSocket: exponential backoff reconnect (1s doubling to a
   // 30s cap) and, on reconnect, a ?since= catch-up so alerts broadcast
@@ -104,8 +124,10 @@ export default function CommandCenter() {
     const connect = () => {
       if (closed) return
       try {
+        const token = currentAccessToken()
+        const qs = token ? `?scope=responder&token=${encodeURIComponent(token)}` : ''
         ws = new WebSocket(
-          `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/alerts`,
+          `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/alerts${qs}`,
         )
         ws.onopen = () => {
           const wasReconnect = attempt > 0
@@ -119,9 +141,10 @@ export default function CommandCenter() {
               ws.send('pong')
               return
             }
-            if (data.id) lastAlertIdRef.current = data.id
+            if (data.type === 'alert' && data.id) lastAlertIdRef.current = data.id
           } catch {}
           load()
+          loadAudit()
         }
         ws.onclose = () => {
           if (closed) return
@@ -145,7 +168,7 @@ export default function CommandCenter() {
       clearTimeout(timer)
       if (ws) ws.close()
     }
-  }, [load])
+  }, [load, loadAudit, user?.id])
 
   useEffect(() => {
     if (user) {
@@ -469,6 +492,57 @@ export default function CommandCenter() {
           )}
         </form>
       </div>
+
+      {user && (user.role === 'RESPONDER' || user.role === 'ADMIN') && (
+        <div className="mt-6 rounded-panel border border-ink-hairline bg-ink-card p-6 shadow-card">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[15px] font-medium">Audit Trail</h3>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Filter audit by entity"
+                className={`${inputClass} !w-auto`}
+                value={auditEntity}
+                onChange={(e) => setAuditEntity(e.target.value)}
+              >
+                <option value="">All entities</option>
+                <option value="sos_ticket">sos_ticket</option>
+                <option value="shelter">shelter</option>
+                <option value="alert">alert</option>
+                <option value="auth">auth</option>
+                <option value="auth_session">auth_session</option>
+              </select>
+              <button
+                type="button"
+                onClick={loadAudit}
+                className={`${actionButtonClass} border border-ink-hairline bg-ink-raised text-ink-primary hover:border-ink-secondary`}
+              >
+                Refresh
+              </button>
+            </div>
+          </div>
+          {auditLogs.length === 0 ? (
+            <p className="text-sm text-ink-secondary">No audit events recorded yet.</p>
+          ) : (
+            <div className="flex flex-col divide-y divide-ink-hairline text-xs">
+              {auditLogs.map((entry) => (
+                <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div>
+                    <span className="font-mono font-medium text-ink-primary">{entry.action}</span>{' '}
+                    <span className="text-ink-secondary">
+                      ({entry.entity}
+                      {entry.entity_id ? ` · ${entry.entity_id.slice(0, 8)}` : ''})
+                    </span>{' '}
+                    <span className="text-ink-muted">by {entry.actor}</span>
+                  </div>
+                  <span className="font-mono tabular-nums text-ink-muted">
+                    {entry.created_at ? new Date(entry.created_at).toLocaleTimeString() : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

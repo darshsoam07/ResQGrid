@@ -28,6 +28,7 @@ HEARTBEAT_TIMEOUT_S = 60
 class BroadcastManager:
     def __init__(self):
         self.connections: dict[WebSocket, float] = {}  # ws -> last-seen monotonic
+        self.sse_subscribers: set[asyncio.Queue] = set()
         self.origin = str(uuid.uuid4())
         self._subscriber_task: asyncio.Task | None = None
         self._heartbeat_task: asyncio.Task | None = None
@@ -51,6 +52,25 @@ class BroadcastManager:
         if ws in self.connections:
             self.connections[ws] = time.monotonic()
 
+    def subscribe_sse(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        self.sse_subscribers.add(q)
+        return q
+
+    def unsubscribe_sse(self, q: asyncio.Queue) -> None:
+        self.sse_subscribers.discard(q)
+
+    def _fanout_sse(self, event: dict) -> None:
+        for q in list(self.sse_subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(event)
+                except Exception:
+                    pass
+
     async def _send_local(self, message: str):
         dead = []
         for ws in list(self.connections):
@@ -66,6 +86,7 @@ class BroadcastManager:
         publish it for other workers."""
         message = json.dumps(event)
         await self._send_local(message)
+        self._fanout_sse(event)
         if self.broadcast_mode == "redis":
             try:
                 await redis_wrapper.publish(CHANNEL, json.dumps({"origin": self.origin, "event": event}))
@@ -99,6 +120,7 @@ class BroadcastManager:
                     event = payload.get("event")
                     if isinstance(event, dict):
                         await self._send_local(json.dumps(event))
+                        self._fanout_sse(event)
             except asyncio.CancelledError:
                 raise
             except Exception:

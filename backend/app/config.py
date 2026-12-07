@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     rate_limit_requests: int = 100
     rate_limit_window_s: int = 60
+    auth_rate_limit_requests: int = 10
+    auth_rate_limit_window_s: int = 60
     command_key: str = ""
     pod_count_override: int = 0
     environment: str = "local"

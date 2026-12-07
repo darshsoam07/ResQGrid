@@ -19,15 +19,21 @@ export default function App() {
   const [sos, setSos] = useState([])
   const [alerts, setAlerts] = useState([])
   const [online, setOnline] = useState(navigator.onLine)
+  const [swUpdateReg, setSwUpdateReg] = useState(null)
 
   useEffect(() => {
     const up = () => setOnline(true)
     const dn = () => setOnline(false)
+    const onSwUpdate = (event) => {
+      setSwUpdateReg(event?.detail?.registration || null)
+    }
     window.addEventListener('online', up)
     window.addEventListener('offline', dn)
+    window.addEventListener('resqgrid-sw-update', onSwUpdate)
     return () => {
       window.removeEventListener('online', up)
       window.removeEventListener('offline', dn)
+      window.removeEventListener('resqgrid-sw-update', onSwUpdate)
     }
   }, [])
 
@@ -89,6 +95,38 @@ export default function App() {
       </header>
 
       <AlertBanner />
+      {swUpdateReg && (
+        <div
+          role="status"
+          className="border-b border-ink-hairline bg-ink-raised px-6 py-2 text-sm text-ink-primary"
+        >
+          <div className="mx-auto flex max-w-app flex-wrap items-center justify-between gap-3">
+            <span>A new version of ResQGrid is ready.</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (swUpdateReg.waiting) {
+                    swUpdateReg.waiting.postMessage({ type: 'SKIP_WAITING' })
+                  } else {
+                    window.location.reload()
+                  }
+                }}
+                className="rounded-control bg-ink-primary px-3 py-1 text-xs font-medium text-white hover:bg-night-step"
+              >
+                Reload to update
+              </button>
+              <button
+                type="button"
+                onClick={() => setSwUpdateReg(null)}
+                className="rounded-control border border-ink-hairline px-3 py-1 text-xs text-ink-secondary hover:border-ink-secondary"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === 'sos' && (
         <>

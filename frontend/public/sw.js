@@ -6,7 +6,7 @@
  * - Background Sync tag "resqgrid-sos-sync": nudges open clients to flush
  *   the IndexedDB SOS queue (the queue itself lives in the page context).
  */
-const CACHE = 'resqgrid-v1'
+const CACHE = 'resqgrid-__RESQGRID_SW_VERSION__'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg']
 
 const BYPASS_PREFIXES = [
@@ -26,9 +26,14 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting()),
+      .then((cache) => cache.addAll(SHELL)),
   )
+})
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting()
+  }
 })
 
 self.addEventListener('activate', (event) => {
