@@ -1,22 +1,26 @@
-from pydantic_settings import BaseSettings
 from functools import lru_cache
+from pydantic import model_validator
+from pydantic_settings import BaseSettings
+
+INSECURE_DEMO_JWT_SECRET = "demo-insecure-jwt-secret-change-me"
+DEFAULT_CORS_ORIGINS = "http://localhost:5173"
 
 
 class Settings(BaseSettings):
     app_name: str = "ResQGrid"
     database_url: str = "sqlite+aiosqlite:///./resqgrid.db"
     redis_url: str = "redis://localhost:6379/0"
-    # Comma-separated origins, or "*" for permissive local development only.
-    cors_origins: str = "*"
+    # Comma-separated explicit origins (wildcard '*' is disallowed with credentials).
+    cors_origins: str = DEFAULT_CORS_ORIGINS
     rate_limit_enabled: bool = True
     rate_limit_requests: int = 100
     rate_limit_window_s: int = 60
     command_key: str = ""
     pod_count_override: int = 0
     environment: str = "local"
-    # Auth. The default JWT secret is a DEMO value for local development only;
-    # set JWT_SECRET to a long random value in any real deployment.
-    jwt_secret: str = "demo-insecure-jwt-secret-change-me"
+    # Auth. The default JWT secret is a DEMO placeholder for ENVIRONMENT=local only;
+    # set JWT_SECRET to a long random value in any non-local deployment.
+    jwt_secret: str = INSECURE_DEMO_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_token_ttl_min: int = 30
     refresh_token_ttl_days: int = 7
@@ -31,10 +35,29 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        raw = (self.cors_origins or "*").strip()
-        if raw == "*":
-            return ["*"]
+        raw = self.cors_origins or ""
         return [o.strip() for o in raw.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def validate_security(self):
+        env = (self.environment or "").strip().lower()
+        secret = (self.jwt_secret or "").strip()
+        if env != "local" and (not secret or secret == INSECURE_DEMO_JWT_SECRET):
+            raise ValueError(
+                f"Refusing to start with an insecure or empty JWT_SECRET when ENVIRONMENT={self.environment!r}. "
+                "Set JWT_SECRET to a strong non-default secret outside ENVIRONMENT=local."
+            )
+        origins = self.cors_origin_list
+        if not origins:
+            raise ValueError(
+                "CORS_ORIGINS must specify at least one explicit origin (for example 'http://localhost:5173')."
+            )
+        if "*" in origins:
+            raise ValueError(
+                "CORS_ORIGINS cannot contain wildcard '*' when credentialed requests are enabled; "
+                "configure explicit comma-separated origins instead."
+            )
+        return self
 
     @property
     def normalized_db_url(self) -> str:

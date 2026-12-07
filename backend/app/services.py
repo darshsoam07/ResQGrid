@@ -11,6 +11,8 @@ Geospatial strategy (dual-engine):
   failure falls back to Haversine — callers never see the difference
   beyond speed.
 """
+import hashlib
+import json
 import math
 from datetime import timedelta
 
@@ -69,6 +71,32 @@ def transition_allowed(current: str, target: str) -> bool:
     if target == "false_alarm":
         return True
     return _STATUS_ORDER.get(target, -1) > _STATUS_ORDER.get(current, 99)
+
+
+def compute_sos_payload_hash(
+    *,
+    latitude: float,
+    longitude: float,
+    category: str,
+    headcount: int,
+    contact: str | None,
+    notes: str | None,
+    region: str | None,
+    required_needs: list[str] | None,
+) -> str:
+    """Compute a deterministic SHA-256 digest of a canonical SOS creation payload."""
+    canonical = {
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "category": str(category),
+        "headcount": int(headcount),
+        "contact": contact,
+        "notes": notes,
+        "region": region or "default",
+        "required_needs": sorted(str(n) for n in (required_needs or [])),
+    }
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 # --- Geospatial layer -------------------------------------------------

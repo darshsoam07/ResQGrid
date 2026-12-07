@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import create_token_pair, decode_token, get_current_user, hash_password, verify_password
 from ..database import get_db
 from ..errors import ApiError
-from ..models import AuditLog, User
+from ..models import AuditLog, User, UserRole
 from ..schemas import LoginRequest, RefreshRequest, RegisterRequest, TokenOut, UserOut
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -23,10 +23,11 @@ async def register(payload: RegisterRequest, request: Request, db: AsyncSession 
     res = await db.execute(select(User).where(User.email == email))
     if res.scalar_one_or_none():
         raise ApiError(409, "email_taken", "An account with this email already exists")
-    user = User(email=email, name=payload.name, hashed_password=hash_password(payload.password), role=payload.role)
+    role = UserRole.CITIZEN.value
+    user = User(email=email, name=payload.name, hashed_password=hash_password(payload.password), role=role)
     db.add(user)
     db.add(AuditLog(actor=email, actor_id=None, action="user_registered", entity="user", entity_id=user.id,
-                    detail=f"role={payload.role}", request_id=getattr(request.state, "request_id", None)))
+                    detail=f"role={role}", request_id=getattr(request.state, "request_id", None)))
     await db.commit()
     await db.refresh(user)
     return _token_out(user)

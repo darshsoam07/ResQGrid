@@ -12,7 +12,7 @@ ResQGrid/
 ├── backend/
 │   ├── requirements.txt
 │   ├── alembic.ini
-│   ├── alembic/ (env.py, versions/0001_initial.py, versions/0002_production_base.py)
+│   ├── alembic/ (env.py, versions/0001_initial.py, versions/0002_production_base.py, versions/0003_wave0_idempotency_hash.py)
 │   ├── pytest.ini
 │   ├── app/
 │   │   ├── main.py, config.py, database.py, models.py, schemas.py
@@ -67,7 +67,9 @@ Created by `python -m app.seed`. These are demo accounts with publicly documente
 { "error": { "code": "invalid_transition", "message": "Cannot move SOS from acknowledged to pending", "details": { "previous_status": "acknowledged", "new_status": "pending" }, "request_id": "…" } }
 ```
 
-**Idempotent SOS submission** — send `Idempotency-Key: <uuid>` on `POST /api/v1/sos`. The first request creates the record (`201`); any retry with the same key returns the original record (`200`, same `id`, no new row). The key is stored under a unique constraint. A non-UUID key is a `422`.
+**Idempotent SOS submission** — send `Idempotency-Key: <uuid>` on `POST /api/v1/sos`. The first request creates the record (`201`) and stores a SHA-256 hash of the canonical payload. Replaying the same key with the identical canonical payload and caller identity returns the sanitized original record (`200`, same `id`, no new row). Reusing the key with a different payload (or by a different authenticated user) returns `409` (`idempotency_conflict`). Anonymous submissions share a single anonymous idempotency scope (`citizen_id = null`), so colliding anonymous keys with differing payloads return `409` and replays never expose victim PII. A non-UUID key is a `422`.
+
+**Sanitized SOS responses & CORS/JWT hardening** — public SOS endpoints (`POST /api/v1/sos`, anonymous/citizen `GET /api/v1/sos`, `GET /api/v1/sos/{id}`) never return `contact`, `notes`, `citizen_id`, `idempotency_key`, or `idempotency_hash`. Only authenticated `RESPONDER`/`ADMIN` callers receive `contact`, `notes`, and `citizen_id` (still omitting `idempotency_key`). `CORS_ORIGINS` defaults to `http://localhost:5173` (wildcard `*` is rejected because credentials are enabled), public registration always assigns `CITIZEN`, and `ENVIRONMENT != local` refuses startup if `JWT_SECRET` is empty or left as the demo placeholder.
 
 **SOS state machine** — stored statuses are the original lowercase values. Allowed flow is forward-only: `pending → acknowledged → dispatched → resolved`, with `false_alarm` reachable from any non-terminal state and forward skips allowed (for example `pending → dispatched` from the Command Center). `resolved` and `false_alarm` are terminal. Anything else is a `409` (`invalid_transition`). Every transition writes an append-only audit row with `actor_id`, `previous_status`, `new_status`, `reason`, `request_id` and a UTC timestamp.
 
@@ -108,9 +110,11 @@ python -m app.seed
 # Run the backend test suite (28 tests)
 python -m pytest -v
 
-# Apply migrations to a fresh database instead of create-all (optional)
+# Apply migrations to a fresh or existing database (including 0003_wave0_idempotency_hash)
 alembic upgrade head
 ```
+
+> **Upgrading an existing local SQLite database (`resqgrid.db`):** If your `resqgrid.db` was originally created via `create_all()` without an `alembic_version` table, stamp the prior schema first (`alembic stamp 0002_production_base`) and then run `alembic upgrade head`, or delete `resqgrid.db` and run `alembic upgrade head && python -m app.seed`. Startup `init_db()` also runs a defensive column check for `idempotency_hash` so un-migrated local DBs do not crash on boot.
 
 Backend Swagger docs are available at http://localhost:8000/docs.
 

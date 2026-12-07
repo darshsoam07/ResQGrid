@@ -19,7 +19,7 @@ class SOSCreate(BaseModel):
     required_needs: List[NeedLiteral] = Field(default_factory=list, max_length=3)
 
 
-class SOSOut(BaseModel):
+class SOSPublicOut(BaseModel):
     id: str
     latitude: float
     longitude: float
@@ -27,19 +27,21 @@ class SOSOut(BaseModel):
     headcount: int
     severity: str
     status: str
-    contact: Optional[str] = None
-    notes: Optional[str] = None
     region: Optional[str] = None
-    idempotency_key: Optional[str] = None
     parent_incident_id: Optional[str] = None
     duplicate_count: int = 0
     is_duplicate: bool = False
     assigned_unit: Optional[str] = None
     required_needs: List[str] = []
-    citizen_id: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     model_config = {"from_attributes": True}
+
+
+class SOSResponderOut(SOSPublicOut):
+    contact: Optional[str] = None
+    notes: Optional[str] = None
+    citizen_id: Optional[str] = None
 
 
 class SOSStatusUpdate(BaseModel):
@@ -112,9 +114,6 @@ class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(..., min_length=8, max_length=200)
     name: Optional[str] = Field(default=None, max_length=200)
-    # Self-registration is citizen-only in practice; the field exists so
-    # seeded/admin tooling can create responders through the same contract.
-    role: RoleLiteral = "CITIZEN"
 
 
 class LoginRequest(BaseModel):

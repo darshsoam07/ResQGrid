@@ -55,6 +55,7 @@ class SOSTicket(Base):
     region: Mapped[str] = mapped_column(String(100), nullable=True, default="default")
     # Production-base additions (migration 0002)
     idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    idempotency_hash: Mapped[str] = mapped_column(String(64), nullable=True)
     parent_incident_id: Mapped[str] = mapped_column(String(36), nullable=True, index=True)
     duplicate_count: Mapped[int] = mapped_column(Integer, default=0)
     assigned_unit: Mapped[str] = mapped_column(String(100), nullable=True)

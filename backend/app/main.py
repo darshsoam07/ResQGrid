@@ -24,6 +24,7 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    get_settings()
     await init_db()
     await redis_wrapper.connect()
     await ws_manager.start()

@@ -7,6 +7,14 @@ import L from 'leaflet'
 const SOS_PIN_COLOR = '#dc2626'
 const HAZARD_AREA_COLOR = '#b45309'
 
+// Render untrusted server strings strictly via textContent so Leaflet never
+// parses HTML/script payloads inside popup containers.
+export function createPopupNode(text) {
+  const el = document.createElement('span')
+  el.textContent = text == null ? '' : String(text)
+  return el
+}
+
 export default function DisasterMap({ shelters = [], sosList = [], alerts = [] }) {
   const ref = useRef(null)
   const mapRef = useRef(null)
@@ -28,7 +36,9 @@ export default function DisasterMap({ shelters = [], sosList = [], alerts = [] }
     shelters.forEach((s) =>
       L.marker([s.latitude, s.longitude])
         .addTo(map)
-        .bindPopup(`Shelter: ${s.name} (${s.occupancy}/${s.capacity})`),
+        .bindPopup(
+          createPopupNode(`Shelter: ${s.name ?? ''} (${s.occupancy ?? 0}/${s.capacity ?? 0})`),
+        ),
     )
     // Clustered incidents: duplicates are linked to a parent incident on
     // the server and are not drawn as separate pins. The parent pin grows
@@ -43,9 +53,11 @@ export default function DisasterMap({ shelters = [], sosList = [], alerts = [] }
         })
           .addTo(map)
           .bindPopup(
-            `SOS ${t.category} — ${t.severity}` +
-              (reports > 1 ? ` · ${reports} reports in this cluster` : '') +
-              (t.assigned_unit ? ` · Unit ${t.assigned_unit}` : ''),
+            createPopupNode(
+              `SOS ${t.category ?? ''} — ${t.severity ?? ''}` +
+                (reports > 1 ? ` · ${reports} reports in this cluster` : '') +
+                (t.assigned_unit ? ` · Unit ${t.assigned_unit}` : ''),
+            ),
           )
       })
     alerts.forEach((a) => {
@@ -55,7 +67,7 @@ export default function DisasterMap({ shelters = [], sosList = [], alerts = [] }
           color: HAZARD_AREA_COLOR,
         })
           .addTo(map)
-          .bindPopup(a.title)
+          .bindPopup(createPopupNode(a.title ?? ''))
     })
   }, [shelters, sosList, alerts])
 

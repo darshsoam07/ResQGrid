@@ -96,10 +96,15 @@ async def test_rbac_citizen_forbidden_responder_ok(client, monkeypatch):
         assert noauth.status_code == 401
     finally:
         monkeypatch.delenv("AUTH_REQUIRED", raising=False)
-    # Public SOS creation stays open even with a citizen token attached
+    # Public SOS creation stays open even with a citizen token attached,
+    # and the creation response is sanitized (no citizen_id/contact/notes);
+    # verify the citizen_id linkage via the responder representation.
     r2 = await client.post("/api/v1/sos", json={"latitude": 12, "longitude": 12, "category": "Medical", "headcount": 1}, headers=_auth(cit["access_token"]))
     assert r2.status_code == 201
-    assert r2.json()["citizen_id"]
+    assert "citizen_id" not in r2.json()
+    resp_detail = await client.get(f"/api/v1/sos/{r2.json()['id']}", headers=_auth(resp["access_token"]))
+    assert resp_detail.status_code == 200
+    assert resp_detail.json()["citizen_id"] == cit["user"]["id"]
 
 
 @pytest.mark.asyncio
