@@ -147,23 +147,24 @@ npm run build         # production build to dist/ (includes sw.js and manifest.w
 | GET | `/ready` | Readiness (DB + Redis, degraded-aware) |
 | GET | `/metrics` | Prometheus-format metrics |
 | POST | `/api/v1/auth/register` (201) | Register (citizen by default), returns token pair |
-| POST | `/api/v1/auth/login` | Login, returns token pair + user |
-| POST | `/api/v1/auth/refresh` | Rotate refresh token and issue a new token pair |
+| POST | `/api/v1/auth/login` | Login, returns token pair + user (IP/account rate-limited) |
+| POST | `/api/v1/auth/refresh` | Rotate refresh token and issue a new token pair (IP/session rate-limited) |
 | POST | `/api/v1/auth/logout` | Revoke the current session family (accepts Bearer access or refresh token) |
 | GET | `/api/v1/auth/me` | Current user (Bearer required) |
+| GET | `/api/v1/audit?entity=&action=&limit=&offset=` | Paginated append-only audit log (responder/admin gated) |
 | POST | `/api/v1/sos` (201) | Create SOS (public; optional `Idempotency-Key` header; rate-limited per user/IP when enabled) |
 | GET | `/api/v1/sos?severity=&status=&region=&limit=&offset=` | List/filter SOS (paginated) |
 | GET | `/api/v1/sos/{id}` | Get SOS (includes cluster + assignment fields) |
 | PATCH | `/api/v1/sos/{id}/status` | Transition status (state machine, responder-gated) + audit log |
 | PATCH | `/api/v1/sos/{id}/assign` | Assign a dispatch unit (responder-gated) |
 | GET | `/api/v1/sos/{id}/recommendations` | Needs-aware shelter matches with distance + ETA |
-| POST/GET | `/api/v1/shelters` | Create (responder-gated) / list shelters (filters + pagination) |
+| POST/GET | `/api/v1/shelters` | Create (responder-gated) / list shelters (SQL `need` filter + pagination) |
 | GET | `/api/v1/shelters/nearest?lat=&lon=` | Nearest shelters (PostGIS when available, else haversine) |
 | PATCH | `/api/v1/shelters/{id}/occupancy` | Atomic occupancy delta (responder-gated, 409 on capacity violation) |
 | POST | `/api/v1/alerts/broadcast` (201) | Broadcast geo-fenced alert (responder-gated) |
 | GET | `/api/v1/alerts?since=&severity=&limit=&offset=`, `/api/v1/alerts/for-location?lat=&lon=` | List / catch-up / geo-fence match |
-| GET | `/api/v1/alerts/stream` | SSE alert stream |
-| WS | `/ws/alerts` | WebSocket real-time feed (heartbeat ping/pong, Redis Pub/Sub fan-out when Redis is live) |
+| GET | `/api/v1/alerts/stream` | Real-time SSE alert stream (`Last-Event-ID`/`since` catch-up, heartbeat) |
+| WS | `/ws/alerts` | WebSocket real-time feed (`scope=responder` requires RESPONDER/ADMIN role) |
 | GET | `/api/v1/telemetry` | Pod count, p95 latency, queue depth (pending SOS), DB/Redis health, `broadcast_mode`, uptime |
 | POST | `/api/v1/telemetry/simulate-surge` | `{virtual_users, duration_s}` — generates synthetic SOS rows in-process (capped at 200 inserts per call) |
 

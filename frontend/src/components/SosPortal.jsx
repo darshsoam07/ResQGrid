@@ -10,7 +10,14 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { createSOS } from '../lib/api'
-import { enqueue, getQueue, setupAutoSync, syncQueue } from '../lib/offlineQueue'
+import {
+  enqueue,
+  getQueue,
+  newIdempotencyKey,
+  retryFailedItem,
+  setupAutoSync,
+  syncQueue,
+} from '../lib/offlineQueue'
 
 const CATS = [
   { name: 'Flood', Icon: Droplets },
@@ -25,7 +32,7 @@ const NEEDS = [
   ['power', 'Power'],
 ]
 
-const STATUS_LABEL = { queued: 'Queued', syncing: 'Syncing', synced: 'Synced' }
+const STATUS_LABEL = { queued: 'Queued', syncing: 'Syncing', synced: 'Synced', failed: 'Failed' }
 
 const inputClass =
   'w-full rounded-control border border-ink-hairline bg-ink-card px-3 py-2 text-sm text-ink-primary transition-colors duration-150 ease-out focus:border-ink-secondary focus:outline-none'
@@ -94,19 +101,24 @@ export default function SosPortal() {
     setNeeds((prev) => (prev.includes(need) ? prev.filter((n) => n !== need) : [...prev, need]))
 
   const submit = async () => {
+    const idempotencyKey = newIdempotencyKey()
     const payload = { latitude: lat, longitude: lon, category, headcount, required_needs: needs }
     if (!navigator.onLine) {
-      await enqueue(payload)
+      await enqueue({ ...payload, idempotency_key: idempotencyKey })
       await refreshQueue()
       setMsg('Offline — SOS queued')
       return
     }
     try {
-      await createSOS(payload)
+      await createSOS(payload, { idempotencyKey })
       setLastSynced((n) => n + 1)
       setMsg('SOS sent successfully')
-    } catch {
-      await enqueue(payload)
+    } catch (err) {
+      if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
+        setMsg(err.message || 'SOS submission failed')
+        return
+      }
+      await enqueue({ ...payload, idempotency_key: idempotencyKey })
       await refreshQueue()
       setMsg('Network failed — SOS queued for sync')
     }
@@ -231,26 +243,45 @@ export default function SosPortal() {
             </p>
           )}
           {queueItems.map((item) => (
-            <p
+            <div
               key={item.local_id}
-              className="flex items-center justify-between rounded-control border border-ink-hairline bg-ink-card px-3 py-2 text-[13px] text-ink-secondary"
+              className="flex flex-col gap-1 rounded-control border border-ink-hairline bg-ink-card px-3 py-2 text-[13px] text-ink-secondary"
             >
-              <span>
-                {item.category} ·{' '}
-                <span className="font-mono text-xs tabular-nums">
-                  {Number(item.latitude).toFixed(4)}, {Number(item.longitude).toFixed(4)}
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  {item.category} ·{' '}
+                  <span className="font-mono text-xs tabular-nums">
+                    {Number(item.latitude).toFixed(4)}, {Number(item.longitude).toFixed(4)}
+                  </span>
                 </span>
-              </span>
-              <span className="flex items-center gap-2 font-mono text-xs tabular-nums">
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-2 w-2 rounded-full ${
-                    item.sync_status === 'syncing' ? 'bg-warning' : 'bg-ink-muted'
-                  }`}
-                />
-                {STATUS_LABEL[item.sync_status] || 'Queued'}
-              </span>
-            </p>
+                <span className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                  <span
+                    aria-hidden="true"
+                    className={`inline-block h-2 w-2 rounded-full ${
+                      item.sync_status === 'failed'
+                        ? 'bg-signal'
+                        : item.sync_status === 'syncing'
+                          ? 'bg-warning'
+                          : 'bg-ink-muted'
+                    }`}
+                  />
+                  {STATUS_LABEL[item.sync_status] || 'Queued'}
+                  {item.attempts > 0 && item.sync_status !== 'failed' ? ` (${item.attempts})` : ''}
+                  {item.sync_status === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={() => retryFailedItem(item.local_id, createSOS, refreshQueue)}
+                      className="rounded border border-ink-hairline px-1.5 py-0.5 text-[11px] text-ink-primary hover:border-ink-secondary"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </span>
+              </div>
+              {item.sync_status === 'failed' && item.last_error && (
+                <p className="text-[11px] text-signal">{item.last_error}</p>
+              )}
+            </div>
           ))}
         </div>
       )}
